@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
@@ -2094,6 +2095,20 @@ Environment variables:
                              --modules / GNUCASH_MCP_MODULES win when set.
   GNUCASH_MCP_DEBUG=true     Enable debug logging (true/1/yes/on)
   GNUCASH_MCP_NOAUDIT=true   Disable audit logging (true/1/yes/on)
+  GNUCASH_MCP_TRANSPORT      stdio (default), sse, or streamable-http. The
+                             networked transports let one long-lived
+                             process serve several clients. They carry
+                             no authentication and serve ONE book per
+                             process (2+ books are refused).
+  GNUCASH_MCP_HOST           Bind address for a networked transport
+                             (default 127.0.0.1 — loopback on purpose)
+  GNUCASH_MCP_PORT           Bind port for a networked transport
+                             (default 8000)
+  GNUCASH_MCP_ALLOWED_HOSTS  Comma-separated Host headers to accept (host
+                             or host:port). Defaults to the bind address;
+                             a loopback bind keeps the SDK's list. Required
+                             for a 0.0.0.0 / :: bind, and for reaching the
+                             server through a proxy or a hostname.
   GNUCASH_DEMO_BOOKS         true/false — serve the demo books found in
                              GNUCASH_DEMO_DIR (*.gnucash, sorted) after
                              the user's own books. The MCPB bundle's
@@ -2379,12 +2394,25 @@ def main() -> None:
     _run_server()
 
 
-def _run_server() -> None:
-    """Start the server on the transport named by the environment.
+_TRANSPORTS = ("stdio", "sse", "streamable-http")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})
 
-    Defaults to stdio, so existing stdio launchers are unaffected. The
-    networked transports exist so one long-lived process can serve several
-    clients instead of one process per client.
+
+def _resolve_transport(
+    environ: Mapping[str, str], book_count: int
+) -> tuple[str, str | None, int | None, list[str] | None]:
+    """Read the transport configuration from ``environ`` and validate it.
+
+    Returns ``(transport, host, port, allowed_hosts)``. For stdio the
+    last three are None. ``allowed_hosts`` is None when the SDK's own
+    Host allow list should stand — a loopback bind, where the SDK has
+    already enabled DNS-rebinding protection for ``127.0.0.1``,
+    ``localhost`` and ``[::1]`` on any port, and replacing that list
+    would refuse ``http://localhost:PORT``.
+
+    Raises SystemExit with the complete user-facing message on an
+    unusable value; main() lets it exit.
 
     GNUCASH_MCP_TRANSPORT  stdio (default) | sse | streamable-http
     GNUCASH_MCP_HOST       bind address for the networked transports
@@ -2392,51 +2420,96 @@ def _run_server() -> None:
     GNUCASH_MCP_PORT       bind port for the networked transports
                            (default 8000)
     GNUCASH_MCP_ALLOWED_HOSTS
-                           comma-separated Host headers to accept. Defaults
-                           to the bind address, with and without the port.
-                           Set this when reaching the server through a proxy
-                           or a hostname, which would otherwise be refused
-                           by the DNS-rebinding protection.
+                           comma-separated Host headers to accept
+                           (host or host:port). Defaults to the bind
+                           address, with and without the port; a
+                           loopback bind keeps the SDK's list. REQUIRED
+                           for a wildcard bind (0.0.0.0 / ::), since no
+                           request carries that address in its Host
+                           header and every request would be refused.
 
-    The host default is loopback on purpose: this server exposes tools that
-    write to the book and the HTTP transports carry no authentication, so
-    binding anywhere reachable has to be a deliberate act.
+    A networked transport serves ONE book per process. The current-book
+    global, switch_book and the multi-book write disarm are process-wide
+    by design (restart safety, ruling 6), so a shared process with two
+    books would move every client's book at once; a second book is
+    refused rather than served wrong.
     """
-    valid = ("stdio", "sse", "streamable-http")
-    transport = os.environ.get("GNUCASH_MCP_TRANSPORT", "stdio").strip().lower()
-    if transport not in valid:
+    transport = environ.get("GNUCASH_MCP_TRANSPORT", "stdio").strip().lower()
+    if transport not in _TRANSPORTS:
         raise SystemExit(
-            f"GNUCASH_MCP_TRANSPORT must be one of {', '.join(valid)} "
+            f"GNUCASH_MCP_TRANSPORT must be one of {', '.join(_TRANSPORTS)} "
             f"(got {transport!r})"
         )
+    if transport == "stdio":
+        return transport, None, None, None
 
-    if transport != "stdio":
-        from mcp.server.transport_security import TransportSecuritySettings
-
-        host = os.environ.get("GNUCASH_MCP_HOST", "127.0.0.1")
-        port_raw = os.environ.get("GNUCASH_MCP_PORT", "8000")
-        try:
-            port = int(port_raw)
-        except ValueError:
-            raise SystemExit(f"GNUCASH_MCP_PORT must be an integer (got {port_raw!r})")
-
-        mcp.settings.host = host
-        mcp.settings.port = port
-
-        # DNS-rebinding protection refuses any Host header it was not told
-        # about, and the default list does not include whatever address we
-        # were asked to bind to. Trust that address by default so binding to
-        # a LAN or VPN interface works as expected; the env var is the escape
-        # hatch for a proxy or a hostname.
-        configured = os.environ.get("GNUCASH_MCP_ALLOWED_HOSTS", "")
-        allowed = [h.strip() for h in configured.split(",") if h.strip()]
-        if not allowed:
-            allowed = [f"{host}:{port}", host]
-        mcp.settings.transport_security = TransportSecuritySettings(
-            allowed_hosts=allowed,
-            allowed_origins=allowed + [f"http://{h}" for h in allowed],
+    if book_count > 1:
+        raise SystemExit(
+            f"GNUCASH_MCP_TRANSPORT={transport} serves one book per process, "
+            f"but GNUCASH_BOOK_PATH lists {book_count}. switch_book and the "
+            "write disarm are process-wide, so a shared server would move "
+            "every connected client's book at once. Configure one book, or "
+            "run one process per book."
         )
 
+    host = environ.get("GNUCASH_MCP_HOST", "127.0.0.1").strip()
+    port_raw = environ.get("GNUCASH_MCP_PORT", "8000").strip()
+    try:
+        port = int(port_raw)
+    except ValueError:
+        raise SystemExit(f"GNUCASH_MCP_PORT must be an integer (got {port_raw!r})")
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"GNUCASH_MCP_PORT must be between 1 and 65535 (got {port})")
+
+    configured = environ.get("GNUCASH_MCP_ALLOWED_HOSTS", "")
+    allowed = [h.strip() for h in configured.split(",") if h.strip()]
+    if allowed:
+        return transport, host, port, allowed
+    if host in _LOOPBACK_HOSTS:
+        return transport, host, port, None
+    if host in _WILDCARD_HOSTS:
+        raise SystemExit(
+            f"GNUCASH_MCP_HOST={host} listens on every interface, but no "
+            "request carries that address in its Host header, so every "
+            "request would be refused. Set GNUCASH_MCP_ALLOWED_HOSTS to the "
+            "names and addresses clients will use (host or host:port, "
+            "comma-separated)."
+        )
+    # The DNS-rebinding protection refuses any Host header it was not
+    # told about, and the SDK's default list covers loopback only. Trust
+    # the address we were asked to bind to, so a LAN or VPN bind works;
+    # GNUCASH_MCP_ALLOWED_HOSTS is the escape hatch for a proxy or a
+    # hostname. An IPv6 literal appears bracketed in a Host header.
+    header_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return transport, host, port, [f"{header_host}:{port}", header_host]
+
+
+def _run_server() -> None:
+    """Start the server on the transport named by the environment.
+
+    Defaults to stdio, so existing stdio launchers are unaffected. The
+    networked transports exist so one long-lived process can serve
+    several clients instead of one process per client. The rules are
+    on _resolve_transport.
+
+    The host default is loopback on purpose: this server exposes tools
+    that write to the book and the HTTP transports carry no
+    authentication, so binding anywhere reachable has to be a
+    deliberate act.
+    """
+    transport, host, port, allowed = _resolve_transport(
+        os.environ, len(_configured_paths())
+    )
+    if transport != "stdio":
+        mcp.settings.host = host
+        mcp.settings.port = port
+        if allowed is not None:
+            from mcp.server.transport_security import TransportSecuritySettings
+
+            mcp.settings.transport_security = TransportSecuritySettings(
+                allowed_hosts=allowed,
+                allowed_origins=allowed + [f"http://{h}" for h in allowed],
+            )
     mcp.run(transport=transport)
 
 

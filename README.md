@@ -465,6 +465,10 @@ local process that reads and writes a local file. The AI
 assistant you're talking to (Claude Desktop, etc.) sees the
 results of your tool calls — the same content you'd see on
 screen — but the file itself stays where it always was.
+(Opting into the HTTP transport puts the server on a network
+port with no authentication of its own; see
+[docs/CLIENTS.md](docs/CLIENTS.md#one-server-for-several-clients-http)
+before you do.)
 
 **Every write is logged.** A human-readable audit trail lives
 alongside your book file at `<your-book>.gnucash.mcp/audit/`,

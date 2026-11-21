@@ -2,6 +2,10 @@
 
 Notable changes in each release. Pull request numbers are given where they exist.
 
+## Unreleased
+
+- One server process can serve several clients over HTTP. `GNUCASH_MCP_TRANSPORT=streamable-http` (or `sse`) with `GNUCASH_MCP_HOST`, `GNUCASH_MCP_PORT` and `GNUCASH_MCP_ALLOWED_HOSTS`; stdio stays the default and is unchanged. Loopback by default, since the HTTP transports carry no authentication. A loopback bind keeps the SDK's `localhost` / `127.0.0.1` / `[::1]` allow list; a `0.0.0.0` bind requires the allow list; a networked process serves one book. Contributed by [@JamesRao98](https://github.com/JamesRao98) in #206.
+
 ## v1.5.0 — 2026-10-08 — Every database GnuCash speaks
 
 Books can live in PostgreSQL or MySQL/MariaDB as well as a SQLite file, and everything the server stores is now written the way GnuCash desktop writes it, so the two can share a book.
