@@ -1,0 +1,111 @@
+# Live test: the networked transports (PR #206)
+
+What the automated tests cover, and the few checks that still want a
+person at the keyboard. Branch: `feat/http-transport` on
+JamesRao98's fork, merging into `develop` as PR #206.
+
+## What the suite already proves
+
+`tests/test_transport.py` (the selector) and
+`tests/test_transport_live.py` (the wire) run on every push:
+
+| Check | Where |
+|---|---|
+| stdio is the default; the other variables never touch it | `test_transport.py::TestStdioDefault` |
+| sse and streamable-http serve a tool call to the SDK's own client | `test_transport_live.py::TestSse`, `::TestStreamableHttp` |
+| `localhost` and `127.0.0.1` both reach a loopback bind (the regression in the branch's second commit) | `::test_localhost_is_served_too`, `::test_loopback_names_pass_the_gate` |
+| A forged `Host` header is refused with 421 | `::test_forged_host_header_is_refused` |
+| `GNUCASH_MCP_ALLOWED_HOSTS` replaces the list and the wire enforces it | `::TestConfiguredAllowList` |
+| A non-loopback bind derives its list from the bind address | `test_transport.py::TestAllowedHosts` |
+| A wildcard bind with no list, a bad port, two books: refused at startup with the reason | `test_transport.py::TestAllowedHosts`, `::TestPort`, `::TestOneBookPerNetworkedProcess` |
+| stdio as a subprocess, the way a launcher runs it | `test_transport_live.py::TestStdio` |
+
+The wire tests bind to port 0 and read back the port the OS chose.
+Never pin a port in a test: the maintainer's machine has Apache on
+8000, which is the documented default and fine for examples.
+
+## The manual half
+
+Run from a checkout of the branch. Use a test copy of a book, never
+the live one, and a port other than 8000 on a machine that has Apache.
+
+### 1. Claude Code as the HTTP client
+
+```bash
+GNUCASH_BOOK_PATH=/path/to/test-copy.gnucash GNUCASH_MCP_TRANSPORT=streamable-http GNUCASH_MCP_PORT=8765 uv run python -m gnucash_mcp
+```
+
+In another shell:
+
+```bash
+claude mcp add --transport http gnucash-http http://localhost:8765/mcp
+```
+
+```bash
+claude -p "Call get_book_summary and tell me the book's currency."
+```
+
+Pass: the answer names the test book's currency. Repeat with
+`127.0.0.1` in place of `localhost`; both must work. Remove the entry
+afterwards with `claude mcp remove gnucash-http`.
+
+### 2. The LAN address, from this machine
+
+No second machine is needed. The gate only ever sees the `Host`
+header, and the Mac can send itself the one a LAN client would send.
+Bind to the machine's LAN address (`ipconfig getifaddr en0` prints
+it) and connect through that address instead of loopback:
+
+```bash
+GNUCASH_BOOK_PATH=/path/to/test-copy.gnucash GNUCASH_MCP_TRANSPORT=streamable-http GNUCASH_MCP_HOST=192.168.1.20 GNUCASH_MCP_PORT=8765 uv run python -m gnucash_mcp
+```
+
+```bash
+claude mcp add --transport http gnucash-lan http://192.168.1.20:8765/mcp
+```
+
+Pass: the same one-shot prompt answers. This is the exact case the
+branch's second commit set out to fix. A phone's browser on the same
+network opening `http://192.168.1.20:8765/mcp` is a one-tap proof the
+port is reachable off the machine: any answer, even a 406, is the
+server speaking.
+
+### 3. The two startup refusals, by eye
+
+Wildcard with no list:
+
+```bash
+GNUCASH_BOOK_PATH=/path/to/test-copy.gnucash GNUCASH_MCP_TRANSPORT=streamable-http GNUCASH_MCP_HOST=0.0.0.0 uv run python -m gnucash_mcp
+```
+
+Pass: exits at once; the message names `GNUCASH_MCP_ALLOWED_HOSTS`.
+
+Two books:
+
+```bash
+GNUCASH_BOOK_PATH=/path/a.gnucash:/path/b.gnucash GNUCASH_MCP_TRANSPORT=sse uv run python -m gnucash_mcp
+```
+
+Pass: exits at once; the message says one book per process and names
+`switch_book`.
+
+### 4. The existing Claude Desktop entry
+
+Nothing in the branch may change stdio. Restart Claude Desktop with
+the usual `gnucash` entry (no transport variable set) and ask for the
+book summary.
+
+Pass: answers as before. This is the check only the maintainer's
+machine can run.
+
+## Record
+
+Date, GnuCash version, Claude Code version, and pass/fail per check
+go here before the PR merges.
+
+| Check | Result | Notes |
+|---|---|---|
+| 1 Claude Code over streamable-http, `localhost` and `127.0.0.1` | | |
+| 2 LAN address | | |
+| 3 Startup refusals | | |
+| 4 Desktop stdio | | |

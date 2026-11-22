@@ -2484,22 +2484,18 @@ def _resolve_transport(
     return transport, host, port, [f"{header_host}:{port}", header_host]
 
 
-def _run_server() -> None:
-    """Start the server on the transport named by the environment.
-
-    Defaults to stdio, so existing stdio launchers are unaffected. The
-    networked transports exist so one long-lived process can serve
-    several clients instead of one process per client. The rules are
-    on _resolve_transport.
+def _configure_transport(environ: Mapping[str, str], book_count: int) -> str:
+    """Apply the transport the environment names to ``mcp.settings`` and
+    return its name. Separate from _run_server so a test can build the
+    configured app and bind it to a port of its own; the rules are on
+    _resolve_transport.
 
     The host default is loopback on purpose: this server exposes tools
     that write to the book and the HTTP transports carry no
     authentication, so binding anywhere reachable has to be a
     deliberate act.
     """
-    transport, host, port, allowed = _resolve_transport(
-        os.environ, len(_configured_paths())
-    )
+    transport, host, port, allowed = _resolve_transport(environ, book_count)
     if transport != "stdio":
         mcp.settings.host = host
         mcp.settings.port = port
@@ -2510,7 +2506,17 @@ def _run_server() -> None:
                 allowed_hosts=allowed,
                 allowed_origins=allowed + [f"http://{h}" for h in allowed],
             )
-    mcp.run(transport=transport)
+    return transport
+
+
+def _run_server() -> None:
+    """Start the server on the transport named by the environment.
+
+    Defaults to stdio, so existing stdio launchers are unaffected. The
+    networked transports exist so one long-lived process can serve
+    several clients instead of one process per client.
+    """
+    mcp.run(transport=_configure_transport(os.environ, len(_configured_paths())))
 
 
 if __name__ == "__main__":
