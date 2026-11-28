@@ -11,7 +11,11 @@ one book: switch_book and the write disarm are process-wide.
 
 import pytest
 
-from gnucash_mcp.server import _build_help_text, _resolve_transport
+from gnucash_mcp.server import (
+    _build_help_text,
+    _resolve_transport,
+    _transport_notice,
+)
 
 
 def _env(**kw):
@@ -149,6 +153,52 @@ class TestRunServerApplies:
         assert server.mcp.settings.host == "192.168.1.5"
         assert ts.allowed_hosts == ["192.168.1.5:8000", "192.168.1.5"]
         assert "http://192.168.1.5:8000" in ts.allowed_origins
+
+
+class TestStartupNotice:
+    """A networked start says where it listens and that nothing
+    authenticates a caller; stdio says nothing (stderr is the host's)."""
+
+    def test_stdio_prints_nothing(self, monkeypatch, capsys):
+        from gnucash_mcp import server
+        for k in list(server.os.environ):
+            if k.startswith("GNUCASH_MCP_"):
+                monkeypatch.delenv(k)
+        monkeypatch.setattr(server.mcp, "run", lambda **kw: None)
+        server._run_server()
+        assert capsys.readouterr().err == ""
+
+    def test_loopback_names_this_machine(self):
+        line = _transport_notice("streamable-http", "127.0.0.1", 8765)
+        assert "streamable-http on 127.0.0.1:8765" in line
+        assert "No authentication" in line
+        assert "any program on this machine" in line
+
+    def test_lan_bind_names_everyone_who_can_reach_it(self):
+        line = _transport_notice("sse", "192.168.1.5", 8000)
+        assert "sse on 192.168.1.5:8000" in line
+        assert "anyone who can reach this address" in line
+
+    def test_wildcard_bind_is_not_called_local(self):
+        line = _transport_notice("sse", "0.0.0.0", 8000)
+        assert "anyone who can reach this address" in line
+
+    def test_ipv6_address_is_bracketed(self):
+        assert "[fd00::1]:8000" in _transport_notice("sse", "fd00::1", 8000)
+
+    def test_a_networked_start_prints_it(self, monkeypatch, capsys):
+        from gnucash_mcp import server
+        monkeypatch.setenv("GNUCASH_MCP_TRANSPORT", "streamable-http")
+        monkeypatch.setenv("GNUCASH_MCP_PORT", "8765")
+        monkeypatch.delenv("GNUCASH_MCP_HOST", raising=False)
+        monkeypatch.delenv("GNUCASH_MCP_ALLOWED_HOSTS", raising=False)
+        monkeypatch.setattr(server, "_configured_paths", lambda: ["one"])
+        monkeypatch.setattr(server.mcp.settings, "host", "127.0.0.1")
+        monkeypatch.setattr(server.mcp.settings, "port", 8000)
+        monkeypatch.setattr(server.mcp, "run", lambda **kw: None)
+        server._run_server()
+        err = capsys.readouterr().err
+        assert "No authentication" in err and "127.0.0.1:8765" in err
 
 
 class TestHelpText:

@@ -18,6 +18,7 @@ JamesRao98's fork, merging into `develop` as PR #206.
 | `GNUCASH_MCP_ALLOWED_HOSTS` replaces the list and the wire enforces it | `::TestConfiguredAllowList` |
 | A non-loopback bind derives its list from the bind address | `test_transport.py::TestAllowedHosts` |
 | A wildcard bind with no list, a bad port, two books: refused at startup with the reason | `test_transport.py::TestAllowedHosts`, `::TestPort`, `::TestOneBookPerNetworkedProcess` |
+| A networked start prints where it listens and that nothing authenticates a caller; stdio prints nothing | `test_transport.py::TestStartupNotice` |
 | stdio as a subprocess, the way a launcher runs it | `test_transport_live.py::TestStdio` |
 
 The wire tests bind to port 0 and read back the port the OS chose.
@@ -45,7 +46,9 @@ claude mcp add --transport http gnucash-http http://localhost:8765/mcp
 claude -p "Call get_book_summary and tell me the book's currency."
 ```
 
-Pass: the answer names the test book's currency. Repeat with
+Pass: the server's first line on stderr names the transport and
+address and says "No authentication"; the answer names the test
+book's currency. Repeat with
 `127.0.0.1` in place of `localhost`; both must work. Remove the entry
 afterwards with `claude mcp remove gnucash-http`.
 

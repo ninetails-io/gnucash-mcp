@@ -2509,6 +2509,27 @@ def _configure_transport(environ: Mapping[str, str], book_count: int) -> str:
     return transport
 
 
+def _transport_notice(transport: str, host: str, port: int) -> str | None:
+    """The line a networked start prints to stderr: where the server
+    listens and that nothing authenticates a caller. None for stdio.
+
+    The README promises a local process; a networked bind is the one
+    way to make that untrue, so the person who started it is told who
+    can now reach the book's write tools, every time.
+    """
+    if transport == "stdio":
+        return None
+    where = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    if host in _LOOPBACK_HOSTS:
+        who = "any program on this machine"
+    else:
+        who = "anyone who can reach this address"
+    return (
+        f"gnucash-mcp: {transport} on {where}:{port}. No authentication: "
+        f"{who} can read and write the book."
+    )
+
+
 def _run_server() -> None:
     """Start the server on the transport named by the environment.
 
@@ -2516,7 +2537,11 @@ def _run_server() -> None:
     networked transports exist so one long-lived process can serve
     several clients instead of one process per client.
     """
-    mcp.run(transport=_configure_transport(os.environ, len(_configured_paths())))
+    transport = _configure_transport(os.environ, len(_configured_paths()))
+    notice = _transport_notice(transport, mcp.settings.host, mcp.settings.port)
+    if notice:
+        print(notice, file=sys.stderr)
+    mcp.run(transport=transport)
 
 
 if __name__ == "__main__":
