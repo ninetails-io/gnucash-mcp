@@ -173,6 +173,47 @@ prints yours).
   still work. Any client that can spawn a command and speak
   MCP over stdio will do.
 
+### One server for several clients (HTTP)
+
+By default every client spawns its own copy of the server over
+stdio. On a small host that adds up: each process idles at about
+110 MB, and a desktop client starts one per session. Set
+`GNUCASH_MCP_TRANSPORT=streamable-http` (or `sse`) and one
+long-lived process serves every client that connects to it.
+
+```bash
+GNUCASH_BOOK_PATH=/path/to/your/book.gnucash \
+GNUCASH_MCP_TRANSPORT=streamable-http \
+GNUCASH_MCP_PORT=8000 \
+gnucash-mcp --modules=all
+```
+
+Clients then connect to `http://127.0.0.1:8000/mcp` (for `sse`,
+`/sse`) instead of launching a command.
+
+- `GNUCASH_MCP_HOST` is the bind address, `127.0.0.1` by
+  default. That is deliberate: the HTTP transports carry no
+  authentication, and this server writes to your book. Bind to
+  a LAN or VPN address only on a network you trust, and put a
+  reverse proxy with authentication in front of anything wider.
+- `GNUCASH_MCP_ALLOWED_HOSTS` is the comma-separated list of
+  `Host` headers the server accepts (`host` or `host:port`).
+  It defaults to the bind address; a loopback bind keeps the
+  SDK's own list, so `localhost`, `127.0.0.1` and `[::1]` all
+  work. You need it when binding to `0.0.0.0` or `::` (no
+  request carries that address, so the server refuses to start
+  without the list) and when clients reach the server through
+  a proxy or a hostname.
+- A networked process serves **one book**. `switch_book` and
+  the multi-book write safeguard are process-wide, so a shared
+  server with two books would move every connected client's
+  book at once; two or more books are refused at startup. Run
+  one process per book on separate ports instead.
+
+The transport, bind address and allow list came from
+[@JamesRao98](https://github.com/JamesRao98) in
+[#206](https://github.com/ninetails-io/gnucash-mcp/pull/206).
+
 ### Using your own book
 
 Update `GNUCASH_BOOK_PATH` in your client's config to point at your

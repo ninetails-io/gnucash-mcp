@@ -1090,6 +1090,11 @@ Three layers:
   Fast, hermetic, use temporary books per test.
 - **Tool-level integration** in `tests/test_tools.py` — exercises the
   MCP registration path (tool → book method → result serialization).
+  `tests/test_transport_live.py` goes one layer further out: each
+  networked transport bound to a port the OS picks (never a fixed
+  one), the SDK's own client connecting, and the Host allow list
+  checked at the wire. The manual checks that remain, and why, are
+  in `specs/v1.5.1/testing/TRANSPORT_LIVE_TEST.md`.
 - **Persona-based integration** via `scripts/synthetic_book/*.py`.
   One builder per persona generates a realistic multi-year book
   exercising most tool paths. Reporting regressions surface here
