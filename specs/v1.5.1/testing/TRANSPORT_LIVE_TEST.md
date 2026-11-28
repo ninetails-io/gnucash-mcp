@@ -108,7 +108,10 @@ go here before the PR merges.
 
 | Check | Result | Notes |
 |---|---|---|
-| 1 Claude Code over streamable-http, `localhost` and `127.0.0.1` | | |
-| 2 LAN address | | |
-| 3 Startup refusals | | |
-| 4 Desktop stdio | | |
+| 1 Claude Code over streamable-http, `localhost` and `127.0.0.1` | pass, 2026-11-28 | Claude Code in the desktop app connected to `http://localhost:8765/mcp` and `get_book_summary` answered USD (29 core tools listed). A raw `initialize` returned 200 by `localhost` and by `127.0.0.1`, and 421 with a forged `Host`. The terminal `claude -p` run failed on the CLI's own login (401), before reaching the server. |
+| 2 LAN address | pass, 2026-11-28 | Bound to `10.10.10.20:8765`. A raw MCP session through that address initialized (200) and `get_book_summary` answered USD. `Host: localhost:8765` and a forged `Host` were both refused with 421, and `localhost:8765` itself no longer accepted a connection. Probed from the same machine; no second device was used. |
+| 3 Startup refusals | pass, 2026-11-28 | Both exit 1 with the message as written: the wildcard bind names `GNUCASH_MCP_ALLOWED_HOSTS`, two books says one book per process and names `switch_book`. |
+| 4 Desktop stdio | pass, 2026-11-28 | Claude Desktop's `gnucash` entry pointed at a checkout of the branch (`uv run --directory … gnucash-mcp --debug --modules=all`, no transport variable) and returned the book summary, alongside the bundle and the MySQL entry on the released code. |
+
+Run on macOS with the server at 1.5.0 plus this branch and Claude
+Code 2.1.163. No GnuCash desktop step: the branch touches no storage.
