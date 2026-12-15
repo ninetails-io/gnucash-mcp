@@ -5,6 +5,8 @@ Registered only when the 'business' module is enabled via --modules.
 
 from gnucash_mcp.logging_config import audit_log
 from gnucash_mcp.tools._helpers import (
+    DiscountHow,
+    DiscountType,
     DocumentType,
     PartyType,
     BusinessAddressInput,
@@ -585,6 +587,9 @@ def register(mcp, get_book) -> None:
         tax_included: bool = False,
         notes: BusinessNotes = "",
         action: str = "",
+        discount: str | None = None,
+        discount_type: DiscountType | None = None,
+        discount_how: DiscountHow = "pretax",
     ) -> str:
         """Add a line item to a customer invoice, vendor bill,
         employee voucher, or credit note.
@@ -610,7 +615,40 @@ def register(mcp, get_book) -> None:
             tax_included: Whether price already includes tax. The net and each tax are then rounded separately, as in GnuCash, so the document total can differ from the summed prices by a cent.
             notes: Optional entry notes.
             action: Optional entry action label (e.g., "Hours").
+            discount: Line discount as a decimal string. Invoices
+                and customer credit notes only — GnuCash has no
+                discount column on the bill side. Requires
+                ``discount_type``. The line's ``total`` is still
+                reported gross; the document total applies the
+                discount.
+            discount_type: How ``discount`` reads — "percent" (a
+                rate: "10" is 10% off) or "value" (a currency
+                amount: "10" is 10.00 off). Required with
+                ``discount``; no default, because the two differ by
+                orders of magnitude.
+            discount_how: When the discount bites, GnuCash's
+                GncDiscountHow. "pretax" (default) discounts the
+                line and taxes what is left — the ordinary case, and
+                what a sales-tax regime expects. "sametime" taxes
+                the undiscounted line. "posttax" discounts the
+                tax-inclusive amount. Only matters on a taxed line.
         """
+        # Type-scoped parameters refuse loudly when inapplicable —
+        # same reasoning as create_document's applies_to_id/job_id
+        # guards: these are DECLARED, so extra="forbid" cannot catch
+        # them, and a dropped discount is a wrong invoice.
+        if (
+            discount is not None
+            or discount_type is not None
+            or discount_how != "pretax"
+        ) and document_type in ("bill", "voucher"):
+            raise ValueError(
+                f"Line discounts are invoice-side only — GnuCash's "
+                f"entries table has no discount column for a "
+                f"{document_type}, and desktop's ledger has no "
+                f"discount cell. Lower ``price``, or add a second "
+                f"line for the reduction."
+            )
         book = get_book()
         if document_type == "credit_note":
             result = book.add_credit_note_entry(
@@ -618,7 +656,9 @@ def register(mcp, get_book) -> None:
                 description=description, quantity=quantity,
                 price=price, owner_type=party_type,
                 taxtable=taxtable, tax_included=tax_included,
-                notes=notes, action=action,
+                notes=notes, action=action, discount=discount,
+                discount_type=discount_type,
+                discount_how=discount_how,
             )
         elif document_type == "bill":
             result = book.add_bill_entry(
@@ -642,7 +682,9 @@ def register(mcp, get_book) -> None:
                 description=description, quantity=quantity,
                 price=price, taxtable=taxtable,
                 tax_included=tax_included, notes=notes,
-                action=action,
+                action=action, discount=discount,
+                discount_type=discount_type,
+                discount_how=discount_how,
             )
         return _json(result)
 
