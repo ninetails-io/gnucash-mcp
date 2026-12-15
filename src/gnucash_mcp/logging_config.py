@@ -2580,6 +2580,20 @@ def _fmt_entry_create(entry: dict) -> list[str]:
     ]
     action = after.get("action", params.get("action", ""))
     notes = after.get("notes", params.get("notes", ""))
+    # A discount changes what the line is worth, so the trail has to
+    # carry it — "total" above is the gross.
+    disc = after.get("discount", params.get("discount", ""))
+    if disc:
+        disc_type = after.get(
+            "discount_type", params.get("discount_type", ""),
+        )
+        disc_how = after.get(
+            "discount_how", params.get("discount_how", ""),
+        )
+        # "10%" already says percent; a bare amount does not say
+        # value, so only that side needs the word.
+        shown = f"{disc}%" if disc_type == "percent" else f"{disc} value"
+        lines.append(f"{_INDENT}discount: {shown}, {disc_how}")
     if action or notes:
         detail = []
         if action:

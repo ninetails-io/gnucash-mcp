@@ -301,6 +301,13 @@ def _json(obj) -> str:
 PartyType = Literal["customer", "vendor", "employee"]
 DocumentType = Literal["invoice", "bill", "voucher", "credit_note"]
 
+# How an entry's discount is read, and when it bites — GnuCash's
+# GncAmountType and GncDiscountHow, lowercased. Literals for the same
+# reason: "VALUE" misread as a percentage is an order-of-magnitude
+# error on a real invoice.
+DiscountType = Literal["percent", "value"]
+DiscountHow = Literal["pretax", "sametime", "posttax"]
+
 def _resolve_id_alias(
     id: str | None,
     legacy: str | None,

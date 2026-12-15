@@ -69,6 +69,21 @@ from gnucash_mcp._format import (
 debug_logger = logging.getLogger("gnucash_mcp.debug")
 
 
+# The tool-facing spelling of a line discount, mapped to the strings
+# GnuCash stores in ``entries.i_disc_type`` / ``i_disc_how``
+# (gncAmountTypeToString / gncEntryDiscountHowToString). Lowercase on
+# the way in, matching how ``get_document`` already reports them back.
+_DISC_TYPES = {
+    "percent": _entry_math.AMT_PERCENT,
+    "value": _entry_math.AMT_VALUE,
+}
+_DISC_HOWS = {
+    "pretax": _entry_math.DISC_PRETAX,
+    "sametime": _entry_math.DISC_SAMETIME,
+    "posttax": _entry_math.DISC_POSTTAX,
+}
+
+
 class _PlannedAccount:
     """Stand-in for an account a rehearsal WOULD create.
 
@@ -6634,6 +6649,9 @@ class BusinessMixin:
         tax_included: bool = False,
         notes: str = "",
         action: str = "",
+        discount: str | None = None,
+        discount_type: str | None = None,
+        discount_how: str = "pretax",
     ) -> dict:
         """Add a line item to a credit note.
 
@@ -6643,6 +6661,13 @@ class BusinessMixin:
         differs. ``price`` stays positive; the credit-note flag
         inverts posting. Account types per side: INCOME for
         customer credit notes, EXPENSE/ASSET for vendor.
+
+        A discount is customer-side only (vendor credit notes use
+        the ``b_*`` columns, which have none), and
+        ``discount_type='value'`` ENLARGES a credit note rather than
+        shrinking it — GnuCash applies the raw amount to a negated
+        line. The response warns when that is what was written;
+        ``discount_type='percent'`` behaves as expected.
 
         Raises:
             ValueError: not found, not a credit note, wrong account
@@ -6658,6 +6683,18 @@ class BusinessMixin:
             # is not a side and raised KeyError: 3 downstream.
             resolved_owner_type = self._effective_owner_type(book, inv)
 
+        # A vendor credit note stores its lines in the ``b_*``
+        # columns, which have no discount. Say "vendor credit note"
+        # rather than letting _add_entry's bill-shaped message
+        # through.
+        if discount is not None and resolved_owner_type != 2:
+            raise ValueError(
+                "A vendor credit note cannot carry a line discount "
+                "— it stores its lines in GnuCash's bill columns, "
+                "which have none. Lower ``price``, or add a second "
+                "line for the reduction."
+            )
+
         result = self._add_entry(
             owner_type=resolved_owner_type,
             doc_id=credit_note_id,
@@ -6669,6 +6706,9 @@ class BusinessMixin:
             tax_included=tax_included,
             notes=notes,
             action=action,
+            discount=discount,
+            discount_type=discount_type,
+            discount_how=discount_how,
         )
         # Re-key invoice_id/bill_id → credit_note_id for clarity.
         legacy_key = (
@@ -6772,6 +6812,9 @@ class BusinessMixin:
         tax_included: bool = False,
         notes: str = "",
         action: str = "",
+        discount: str | None = None,
+        discount_type: str | None = None,
+        discount_how: str = "pretax",
     ) -> dict:
         """Write a line-item entry on an invoice, bill, voucher, or
         credit note.
@@ -6792,6 +6835,18 @@ class BusinessMixin:
         ``tax_included=True`` without ``taxtable`` raises — a
         silent no-op would drop the caller's signal that they
         thought tax was enabled.
+
+        Discount wire-up: ``discount`` is the amount, read as a rate
+        or a currency figure according to ``discount_type``
+        ("percent" / "value") and applied at the point
+        ``discount_how`` names ("pretax" / "sametime" / "posttax" —
+        gncEntry.h's GncDiscountHow). The three land in
+        ``i_discount_num``/``_denom``, ``i_disc_type`` and
+        ``i_disc_how``; ``_entry_line_values`` reads them straight
+        back out, so a line written here posts exactly what desktop
+        posts for the same row. A discount on the bill side raises:
+        GnuCash's entries table has no ``b_discount`` column, and
+        desktop's bill ledger has no discount cell.
 
         Side effect: the taxtable's stored ``refcount`` is bumped
         for desktop interop (our checks use SQL-computed counts).
@@ -6819,6 +6874,75 @@ class BusinessMixin:
         is_bill_side = owner_type in (4, 5)
         qty = _to_decimal(quantity)
         unit_price = _to_decimal(price)
+
+        # ── Line discount ────────────────────────────────────────
+        # Defaults are gncEntryCreate's, as desktop stores them on a
+        # line nobody discounted.
+        disc: Decimal | None = None
+        disc_num, disc_denom = 0, 1
+        disc_type = _entry_math.DEFAULT_DISC_TYPE
+        disc_how = _entry_math.DEFAULT_DISC_HOW
+        if discount is None:
+            # Type or how without an amount is the silent-kwarg-loss
+            # class the ``tax_included`` guard above exists for: the
+            # caller said something the write would drop.
+            if discount_type is not None:
+                raise ValueError(
+                    "discount_type without discount has nothing to "
+                    "apply. Pass the discount amount, or omit "
+                    "discount_type."
+                )
+            if discount_how != "pretax":
+                raise ValueError(
+                    f"discount_how={discount_how!r} without discount "
+                    f"has nothing to apply. Pass the discount "
+                    f"amount, or omit discount_how."
+                )
+        else:
+            if is_bill_side:
+                raise ValueError(
+                    f"A {cfg['label'].lower()} line cannot carry a "
+                    f"discount — GnuCash keeps discount columns on "
+                    f"the invoice side only, and desktop's "
+                    f"{cfg['label'].lower()} ledger has no discount "
+                    f"cell. Lower ``price``, or add a second line "
+                    f"for the reduction."
+                )
+            if discount_type is None:
+                raise ValueError(
+                    "discount needs discount_type: 'percent' reads "
+                    "it as a rate (discount='10' takes 10% off), "
+                    "'value' as a currency amount (discount='10' "
+                    "takes 10.00 off). They differ by orders of "
+                    "magnitude, so there is no safe default."
+                )
+            if discount_type not in _DISC_TYPES:
+                raise ValueError(
+                    f"discount_type must be 'percent' or 'value', "
+                    f"got {discount_type!r}."
+                )
+            if discount_how not in _DISC_HOWS:
+                raise ValueError(
+                    f"discount_how must be 'pretax', 'sametime', or "
+                    f"'posttax', got {discount_how!r}."
+                )
+            disc = _to_decimal(discount)
+            if disc < 0:
+                raise ValueError(
+                    f"discount cannot be negative (got {disc}). A "
+                    f"negative discount is a surcharge — raise "
+                    f"``price``, or add a second line."
+                )
+            if discount_type == "percent" and disc > 100:
+                raise ValueError(
+                    f"discount={disc} with discount_type='percent' "
+                    f"means {disc}%, which drives the line past "
+                    f"zero. Pass discount_type='value' if {disc} is "
+                    f"a currency amount."
+                )
+            disc_num, disc_denom = self._decimal_to_num_denom(disc)
+            disc_type = _DISC_TYPES[discount_type]
+            disc_how = _DISC_HOWS[discount_how]
 
         with self.open(readonly=False) as book:
             inv = self._find_invoice(
@@ -6938,12 +7062,10 @@ class BusinessMixin:
                     notes=notes,
                     quantity_num=-q_num if is_cn else q_num,
                     quantity_denom=q_denom,
-                    i_discount_num=0,
-                    i_discount_denom=1,
-                    # gncEntryCreate's defaults, as desktop stores
-                    # them on a line nobody discounted or billed on.
-                    i_disc_type="PERCENT",
-                    i_disc_how="PRETAX",
+                    i_discount_num=disc_num,
+                    i_discount_denom=disc_denom,
+                    i_disc_type=disc_type,
+                    i_disc_how=disc_how,
                     b_paytype=1,
                     billable=0,
                     billto_type=None,
@@ -6976,6 +7098,31 @@ class BusinessMixin:
                 "status": "created",
             }
             # Conditional keys — plain entries keep their shape.
+            # ``total`` stays the gross qty x price, as get_document
+            # reports it; the discount sits beside it, and the
+            # document total applies it. Reported only when it is
+            # non-zero, so the write echoes what get_document will
+            # read back (which gates on the same thing).
+            if disc:
+                result["discount"] = str(disc)
+                result["discount_type"] = discount_type
+                result["discount_how"] = discount_how
+                # A 'value' discount on a credit note ENLARGES it:
+                # gncEntryComputeValueInt subtracts the stored
+                # positive discount from an already-negative pretax,
+                # and the document view negates the result. Recorded
+                # from the 5.12 engine, not inferred
+                # (tests/fixtures/desktop_totals_5_12.json). A
+                # 'percent' discount scales with the negative pretax
+                # and shrinks the credit note, as one would expect.
+                if is_cn and disc_type == _entry_math.AMT_VALUE:
+                    result["warning"] = (
+                        f"discount_type='value' on a credit note "
+                        f"INCREASES it by {disc} — GnuCash applies "
+                        f"the raw amount to a negated line. Use "
+                        f"discount_type='percent' to shrink the "
+                        f"credit note."
+                    )
             if notes:
                 result["notes"] = notes
             if action:
@@ -6993,6 +7140,9 @@ class BusinessMixin:
         tax_included: bool = False,
         notes: str = "",
         action: str = "",
+        discount: str | None = None,
+        discount_type: str | None = None,
+        discount_how: str = "pretax",
     ) -> dict:
         """Add a line item entry to a customer invoice.
 
@@ -7003,6 +7153,8 @@ class BusinessMixin:
             quantity: Quantity as string (e.g., '1', '2.5').
             price: Unit price as string (e.g., '100.00').
             taxtable, tax_included, notes, action: See ``_add_entry``.
+            discount, discount_type, discount_how: The line discount.
+                See ``_add_entry``.
 
         Returns:
             Dict with guid, invoice_id, total, status.
@@ -7018,6 +7170,9 @@ class BusinessMixin:
             tax_included=tax_included,
             notes=notes,
             action=action,
+            discount=discount,
+            discount_type=discount_type,
+            discount_how=discount_how,
         )
 
     def add_bill_entry(
